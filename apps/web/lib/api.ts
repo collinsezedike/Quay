@@ -764,6 +764,37 @@ export interface HealthResponse {
   usdcTrustline: UsdcTrustlineStatus;
 }
 
+/** On-chain protected-payment record for a seller's address (issue 7.24). */
+export interface SellerRecordSource {
+  orderId: string;
+  eventId: string | null;
+  txHash: string | null;
+  ledger: number;
+  closedAt: number;
+}
+
+export interface SellerRecordCount {
+  count: number;
+  sources: SellerRecordSource[];
+  nextCursor?: string | null;
+}
+
+export interface SellerRecord {
+  seller: string;
+  contractIds: string[];
+  paid: SellerRecordCount;
+  accepted: SellerRecordCount;
+  released: SellerRecordCount;
+  refunded: SellerRecordCount;
+  refundedInFull: SellerRecordCount;
+  reclaimed: SellerRecordCount;
+  open: number;
+  firstAt: number | null;
+  lastAt: number | null;
+  complete: boolean;
+  gaps: { fromLedger: number; toLedger: number }[];
+}
+
 export const api = {
   createLink: (input: CreateLinkInput, idempotencyKey?: string) =>
     http<LinkWithRequest>("/links", { method: "POST", body: JSON.stringify(input), idempotencyKey }),
@@ -845,6 +876,12 @@ export const api = {
     ),
 
   health: () => http<HealthResponse>("/health"),
+
+  /** Returns the seller's on-chain protected-payment record for the given address (issue 7.24). */
+  getSellerRecord: (address: string) =>
+    http<{ seller: SellerRecord; contractIds: string[] }>(
+      `/s/${encodeURIComponent(address)}`,
+    ),
 
   /** The route returns the whole OffRampQuote — including `expiresAt` (epoch
    *  ms, the ANCHOR's own TTL) — so the type is the shared one rather than a
