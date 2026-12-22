@@ -129,6 +129,8 @@ export type UpdateInvoiceBody = z.infer<typeof updateInvoiceSchema>;
 
 // ── Protected order and seller record schemas (issue 1.24) ─────────────────
 
+export const PROTECTED_ORDER_STATES = ["held", "accepted", "refunded", "reclaimed", "released"] as const;
+
 export const orderIdSchema = z.string().regex(/^[0-9a-f]{64}$/);
 export const accountAddressSchema = z.string().regex(/^G[A-Z2-7]{55}$/);
 export const contractIdSchema = z.string().regex(/^C[A-Z2-7]{55}$/);
@@ -151,7 +153,7 @@ export const protectedOrderSchema = z
     refundedTotal: decimalAmountSchema,
     releasedAmount: decimalAmountSchema,
     reclaimedAmount: decimalAmountSchema,
-    state: z.enum(["held", "accepted", "refunded", "reclaimed", "released"]),
+    state: z.enum(PROTECTED_ORDER_STATES),
     paidAt: ledgerSecondSchema,
     acceptDeadline: ledgerSecondSchema,
     releaseSecs: ledgerSecondSchema,
