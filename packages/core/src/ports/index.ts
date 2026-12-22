@@ -1,4 +1,5 @@
 import type { AssetRef, PaymentLink } from "../domain/payment-link";
+import type { ProtectedOrder } from "../schemas";
 import type { Refund, RefundStatus } from "../domain/refund";
 import type { NormalizedPayment } from "../matching/match-payment";
 import type { Logger } from "./logger";
@@ -915,6 +916,49 @@ export interface RefundRepository {
     to: RefundStatus,
     patch?: Pick<RefundPatch, "txHash" | "failureReason">,
   ): Promise<boolean>;
+}
+
+/**
+ * Persistence for protected orders (issue 4.71, 4.73).
+ */
+export interface ProtectedOrderRepository {
+  findByOrderId(orderId: string): Promise<ProtectedOrder | null>;
+  listByLink(linkId: string): Promise<ProtectedOrder[]>;
+  listByLinks(ids: string[]): Promise<ProtectedOrder[]>;
+  listBySeller(seller: string, { states?: string[], limit?: number } = {}): Promise<ProtectedOrder[]>;
+  listOpen(): Promise<ProtectedOrder[]>;
+  applyEvent(event: ProtectedEvent, next: () => void): Promise<{ inserted: boolean }>;
+  setLink(orderId: string, linkId: string, duplicate: boolean): Promise<void>;
+  countMatchedBySeller(seller: string, contractId: string): Promise<number>;
+  listMatchedEvents(seller: string, kind: ProtectedEventKind, options?: { before?: number; limit?: number }): Promise<ProtectedEvent[]>;
+}
+
+/** Event shape from RPC getEvents (9.11), one row per event. */
+export type ProtectedEventKind =
+  | "paid"
+  | "accepted"
+  | "refunded"
+  | "reclaimed"
+  | "confirmed"
+  | "released";
+
+/** One event written by the worker (4.73) — never updated, only inserted. */
+export interface ProtectedEvent {
+  eventId: string;
+  contractId: string;
+  orderId: string;
+  kind: ProtectedEventKind;
+  seller: string;
+  buyer: string;
+  amount: string;
+  remaining: string;
+  acceptDeadline?: number;
+  releaseAt?: number;
+  txHash?: string;
+  ledger: number;
+  ledgerClosedAt?: number;
+  notifiedAt?: number;
+  createdAt: number;
 }
 
 /**
