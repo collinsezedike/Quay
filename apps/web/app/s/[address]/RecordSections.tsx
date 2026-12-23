@@ -1,69 +1,124 @@
 "use client";
 
+import { useEffect, useState } from "react";
+import { api, type PublicSellerRecord, type SellerRecordEntry, type SellerRecordKind } from "../../../lib/api";
 import { explorerUrl } from "../../../lib/explorer";
-import type { SellerRecord, SellerRecordSource } from "../../../lib/api";
 
-const KIND_LABELS: Array<{ kind: keyof Pick<SellerRecord, "paid" | "accepted" | "released" | "refunded" | "reclaimed">; label: string }> = [
-  { kind: "paid", label: "Paid" },
-  { kind: "accepted", label: "Accepted" },
-  { kind: "released", label: "Released" },
-  { kind: "refunded", label: "Refunded" },
-  { kind: "reclaimed", label: "Reclaimed" },
+const SECTIONS: readonly { kind: SellerRecordKind; title: string }[] = [
+  { kind: "paid", title: "Paid" },
+  { kind: "accepted", title: "Accepted" },
+  { kind: "refunded", title: "Refunded" },
+  { kind: "reclaimed", title: "Reclaimed by buyers" },
+  { kind: "released", title: "Released" },
 ];
 
-function shortHash(hash: string): string {
-  return `${hash.slice(0, 12)}…${hash.slice(-8)}`;
+export function CopyText({ text, label }: { text: string; label: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      className="btn btn--sm btn--ghost"
+      onClick={() => {
+        void navigator.clipboard?.writeText(text).then(() => setCopied(true));
+      }}
+    >
+      {copied ? "Copied" : label}
+    </button>
+  );
 }
 
-function RecordSection({
+function Section({
+  address,
   kind,
-  label,
+  title,
   count,
-  sources,
+  first,
+  open,
 }: {
-  kind: (typeof KIND_LABELS)[number]["kind"];
-  label: string;
+  address: string;
+  kind: SellerRecordKind;
+  title: string;
   count: number;
-  sources: SellerRecordSource[];
+  first: SellerRecordEntry[];
+  open: boolean;
 }) {
+  const [entries, setEntries] = useState(first);
+  const [state, setState] = useState<"idle" | "loading" | "failed">("idle");
+
+  async function showMore() {
+    setState("loading");
+    try {
+      const page = await api.getSellerRecordPage(address, kind, entries.at(-1)?.eventId);
+      setEntries((seen) => [...seen, ...page.events]);
+      setState("idle");
+    } catch {
+      setState("failed");
+    }
+  }
+
   return (
-    <section className="record-section" id={kind}>
-      <h2>{label} orders ({count})</h2>
+    <details id={kind} className="seller-record__section" open={open}>
+      <summary>
+        {title} <span className="mono">{count}</span>
+      </summary>
       {count === 0 ? (
-        <p className="empty">None.</p>
+        <p className="muted">None.</p>
       ) : (
-        <ul className="record-list">
-          {sources.map((src, i) => (
-            <li key={src.orderId ?? i} className="receipt-row">
-              <span className="receipt-date">{new Date(src.closedAt * 1000).toLocaleString()}</span>
-              <span className="mono">{src.orderId.slice(0, 8)}…</span>
-              {src.txHash && (
-                <a href={explorerUrl(src.txHash)} target="_blank" rel="noopener noreferrer" className="mono explorer-link">
-                  {shortHash(src.txHash)}
-                </a>
-              )}
+        <ul>
+          {entries.map((entry) => (
+            <li key={entry.eventId} className="receipt-row">
+              <span className="muted">
+                {new Date(entry.closedAt).toLocaleDateString("en-GB", {
+                  year: "numeric",
+                  month: "short",
+                  day: "numeric",
+                  timeZone: "UTC",
+                })}
+              </span>
+              <a href={explorerUrl(entry.txHash)} target="_blank" rel="noopener noreferrer" className="mono explorer-link">
+                {entry.txHash.slice(0, 8)}…{entry.txHash.slice(-8)}
+              </a>
             </li>
           ))}
         </ul>
       )}
-    </section>
+      {entries.length < count && (
+        <button type="button" className="btn btn--sm" onClick={() => void showMore()} disabled={state === "loading"}>
+          {state === "loading" ? "Loading…" : "Show more"}
+        </button>
+      )}
+      {state === "failed" && <p className="muted">Could not load more. Try again.</p>}
+    </details>
   );
 }
 
-export default function RecordSections({
+export function RecordSections({
+  address,
   record,
+  show,
 }: {
-  record: SellerRecord;
+  address: string;
+  record: PublicSellerRecord;
+  show?: string;
 }) {
+  useEffect(() => {
+    if (show && SECTIONS.some((s) => s.kind === show)) {
+      document.getElementById(show)?.scrollIntoView({ block: "start" });
+    }
+  }, [show]);
+
   return (
     <>
-      {KIND_LABELS.map(({ kind, label }) => (
-        <RecordSection
-          key={kind}
+      {SECTIONS.map(({ kind, title }) => (
+        <Section
+          // A new ?show= must reopen the right section on client navigation.
+          key={`${kind}-${show === kind}`}
+          address={address}
           kind={kind}
-          label={label}
-          count={record[kind].count}
-          sources={record[kind].sources}
+          title={title}
+          count={record.counts[kind]}
+          first={record.recent[kind]}
+          open={show === kind}
         />
       ))}
     </>

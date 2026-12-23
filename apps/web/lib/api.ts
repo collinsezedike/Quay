@@ -18,6 +18,12 @@ export interface LinkWithRequest {
   request: PaymentRequest;
   /** Paying in any asset (issue 8.30). Optional so older API responses still parse. */
   pay?: { pathPayments: boolean; maxSlippageBps: number };
+  /** Protected-payment metadata and seller record counts (issues 4.75 / 4.81). */
+  protection?: {
+    enabled?: boolean;
+    sellerRecord?: { paid: number; refunded: number; reclaimed: number } | null;
+  } | null;
+  sellerRecord?: { paid: number; refunded: number; reclaimed: number } | null;
 }
 
 /** A link row from `GET /links`; paid rows carry refund totals when refunds are on. */
@@ -764,38 +770,39 @@ export interface HealthResponse {
   usdcTrustline: UsdcTrustlineStatus;
 }
 
-/** On-chain protected-payment record for a seller's address (issue 7.24). */
-export interface SellerRecordSource {
+/** The public seller record, `GET /sellers/:address/record` (4.81). */
+export type SellerRecordKind = "paid" | "accepted" | "refunded" | "reclaimed" | "released";
+
+export interface SellerRecordEntry {
+  eventId: string;
   orderId: string;
-  eventId: string | null;
-  txHash: string | null;
+  txHash: string;
   ledger: number;
-  closedAt: number;
+  /** ISO 8601 ledger close time. */
+  closedAt: string;
 }
 
-export interface SellerRecordCount {
-  count: number;
-  sources: SellerRecordSource[];
-  nextCursor?: string | null;
-}
-
-export interface SellerRecord {
+export interface PublicSellerRecord {
   seller: string;
-  contractIds: string[];
-  paid: SellerRecordCount;
-  accepted: SellerRecordCount;
-  released: SellerRecordCount;
-  refunded: SellerRecordCount;
-  refundedInFull: SellerRecordCount;
-  reclaimed: SellerRecordCount;
-  open: number;
-  firstAt: number | null;
-  lastAt: number | null;
-  complete: boolean;
-  gaps: { fromLedger: number; toLedger: number }[];
+  network: string;
+  contractId: string;
+  audited: boolean;
+  counts: Record<SellerRecordKind, number>;
+  firstSeenAt: string | null;
+  lastSeenAt: string | null;
+  recent: Record<SellerRecordKind, SellerRecordEntry[]>;
+  method: string;
 }
 
 export const api = {
+  getSellerRecord: (address: string) =>
+    http<PublicSellerRecord>(`/sellers/${encodeURIComponent(address)}/record`),
+
+  getSellerRecordPage: (address: string, kind: SellerRecordKind, before?: string) =>
+    http<{ events: SellerRecordEntry[]; nextBefore: string | null }>(
+      `/sellers/${encodeURIComponent(address)}/record/${kind}?limit=50${before ? `&before=${encodeURIComponent(before)}` : ""}`,
+    ),
+
   createLink: (input: CreateLinkInput, idempotencyKey?: string) =>
     http<LinkWithRequest>("/links", { method: "POST", body: JSON.stringify(input), idempotencyKey }),
 
@@ -876,12 +883,6 @@ export const api = {
     ),
 
   health: () => http<HealthResponse>("/health"),
-
-  /** Returns the seller's on-chain protected-payment record for the given address (issue 7.24). */
-  getSellerRecord: (address: string) =>
-    http<{ seller: SellerRecord; contractIds: string[] }>(
-      `/s/${encodeURIComponent(address)}`,
-    ),
 
   /** The route returns the whole OffRampQuote — including `expiresAt` (epoch
    *  ms, the ANCHOR's own TTL) — so the type is the shared one rather than a

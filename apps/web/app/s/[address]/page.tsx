@@ -1,62 +1,57 @@
+import { StrKey } from "@stellar/stellar-sdk";
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { api, type SellerRecord, CheckoutError } from "../../../lib/api";
-import { addressUrl, networkLabel } from "../../../lib/explorer";
-import Logo from "../../../components/Logo";
-import NetworkChip from "../../../components/NetworkChip";
-import ThemeToggle from "../../../components/ThemeToggle";
-import { PublicErrorPanel } from "../../../components/PublicErrorPanel";
-import RecordSections from "./RecordSections";
+import Logo from "../../components/Logo";
+import NetworkChip from "../../components/NetworkChip";
+import { PublicErrorPanel } from "../../components/PublicErrorPanel";
+import { SellerRecordCard } from "../../components/SellerRecordCard";
+import ThemeToggle from "../../components/ThemeToggle";
+import { api, CheckoutError, type PublicSellerRecord } from "../../../lib/api";
+import { addressUrl, contractUrl, networkLabel } from "../../../lib/explorer";
+import { protectedPaymentsEnabled } from "../../../lib/protected-payments";
+import { CopyText, RecordSections } from "./RecordSections";
+
+type Params = Promise<{ address: string }>;
+
+const short = (value: string) => `${value.slice(0, 4)}…${value.slice(-4)}`;
+
+export async function generateMetadata({ params }: { params: Params }): Promise<Metadata> {
+  const { address } = await params;
+  const title = `Seller record for ${short(address)}`;
+  if (!protectedPaymentsEnabled() || !StrKey.isValidEd25519PublicKey(address)) return { title };
+  try {
+    const { counts } = await api.getSellerRecord(address);
+    return {
+      title,
+      description: `Protected payments: paid ${counts.paid}, refunded ${counts.refunded}, reclaimed ${counts.reclaimed}. Counts, not a rating.`,
+    };
+  } catch {
+    return { title };
+  }
+}
 
 export default async function SellerRecordPage({
   params,
   searchParams,
 }: {
-  params: Promise<{ address: string }>;
+  params: Params;
   searchParams: Promise<{ show?: string }>;
 }) {
   const { address } = await params;
   const { show } = await searchParams;
+  if (!protectedPaymentsEnabled() || !StrKey.isValidEd25519PublicKey(address)) notFound();
 
-  const isEnabled = process.env.NEXT_PUBLIC_PROTECTED_PAYMENTS_ENABLED === "true";
-  if (!isEnabled) notFound();
-
-  // @ts-ignore — StrKey imported at runtime when available
-  const StrKey = (await import("@stellar/stellar-sdk")).StrKey;
-  if (!StrKey.isValidEd25519PublicKey(address)) notFound();
-
-  let response: { seller: SellerRecord; contractIds: string[] };
+  let record: PublicSellerRecord | null = null;
   try {
-    response = await api.getSellerRecord(address);
+    record = await api.getSellerRecord(address);
   } catch (err) {
     const isNotFound = err instanceof CheckoutError && (err.code === "not_found" || err.status === 404);
-    const isUnreachable = !isNotFound;
-
-    if (isNotFound) {
+    if (!isNotFound) {
       return (
-        <main className="shell shell--narrow">
-          <header className="masthead">
-            <Logo />
-            <span className="masthead__right">
-              <NetworkChip />
-              <span className="net mono">{address.slice(0, 8)}…{address.slice(-6)}</span>
-              <ThemeToggle />
-            </span>
-          </header>
-          <div className="panel">
-            <h2>No protected payments for this address yet.</h2>
-          </div>
-        </main>
+        <PublicErrorPanel isUnreachable refreshHref={`/s/${address}`} title="Unable to load this seller record" />
       );
     }
-
-    return (
-      <main className="shell shell--narrow">
-        <PublicErrorPanel isUnreachable={isUnreachable} refreshHref={`/s/${address}`} />
-      </main>
-    );
   }
-
-  const { seller: record, contractIds } = response;
 
   return (
     <main className="shell shell--narrow">
@@ -64,50 +59,53 @@ export default async function SellerRecordPage({
         <Logo />
         <span className="masthead__right">
           <NetworkChip />
-          <span className="net mono">{address.slice(0, 8)}…{address.slice(-6)}</span>
           <ThemeToggle />
         </span>
       </header>
       <div className="panel">
-        <h1>Seller record</h1>
-        <div className="address-row">
-          <span className="mono">{address}</span>
+        <h1 className="seller-record__heading">Seller record</h1>
+        <p className="mono seller-record__address">{address}</p>
+        <p className="seller-record__actions">
+          <CopyText text={address} label="Copy address" />
           <a href={addressUrl(address)} target="_blank" rel="noopener noreferrer" className="explorer-link">
-            view on explorer
+            View account
           </a>
-        </div>
+        </p>
 
-        <section className="record-card">
-          <div className="record-counts">
-            <div className="count"><span className="count__num">{record.paid.count}</span><span className="count__label">paid</span></div>
-            <div className="count"><span className="count__num">{record.accepted.count}</span><span className="count__label">accepted</span></div>
-            <div className="count"><span className="count__num">{record.released.count}</span><span className="count__label">released</span></div>
-            <div className="count"><span className="count__num">{record.refunded.count}</span><span className="count__label">refunded</span></div>
-            <div className="count"><span className="count__num">{record.reclaimed.count}</span><span className="count__label">reclaimed</span></div>
-          </div>
-        </section>
+        {record === null || record.counts.paid === 0 ? (
+          <p className="empty">No protected payments for this address yet.</p>
+        ) : (
+          <>
+            <SellerRecordCard address={address} record={record} note={false} />
+            <RecordSections address={address} record={record} show={show} />
+          </>
+        )}
 
-        <RecordSections record={record} />
-
-        <footer className="record-footer">
-          <p className="muted">
-            Counted from contract {contractIds[0]?.slice(0, 12)}…{contractIds[0]?.slice(-8)} on Stellar {networkLabel()}.
+        <footer id="how-counted" className="muted seller-record__note">
+          {record && (
+            <p>
+              Counted from contract{" "}
+              <a
+                href={contractUrl(record.contractId)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mono explorer-link"
+              >
+                {short(record.contractId)}
+              </a>{" "}
+              on Stellar {networkLabel()}.
+            </p>
+          )}
+          <p>
+            These are counts of on-chain facts, not a rating. They include only payments made through this
+            seller&apos;s Quay links, and a seller who pays their own links can still raise them.
           </p>
-          <p className="muted">
-            These are counts of on-chain facts, not a rating. They include only payments made through this seller's Quay links,
-            and a seller who pays their own links can still raise them.
+          <p>
+            Counts come from the contract&apos;s events, for orders matched to one of the seller&apos;s payment
+            links by exact amount and asset. Orders made directly on the contract are not counted.
           </p>
-          <p className="muted"><a href="/docs/seller-record-methodology">How this is counted</a></p>
         </footer>
       </div>
     </main>
   );
-}
-
-export async function generateMetadata({ params }: { params: Promise<{ address: string }> }) {
-  const { address } = await params;
-  return {
-    title: `Seller record for ${address.slice(0, 8)}…${address.slice(-6)}`,
-    description: `Public seller record showing protected payment counts for ${address}.`,
-  };
 }
