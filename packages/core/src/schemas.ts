@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { isPositiveAmount, isValidAmount } from "./domain/money";
+import { PROTECTED_ORDER_STATES } from "./domain/protected-order";
 
 // Asset is restricted to a small allowlist for the MVP: USDC (issued) or native XLM.
 // The issuer for USDC is resolved server-side from config, so the client only
@@ -129,8 +130,6 @@ export type UpdateInvoiceBody = z.infer<typeof updateInvoiceSchema>;
 
 // ── Protected order and seller record schemas (issue 1.24) ─────────────────
 
-export const PROTECTED_ORDER_STATES = ["held", "accepted", "refunded", "reclaimed", "released"] as const;
-
 export const orderIdSchema = z.string().regex(/^[0-9a-f]{64}$/);
 export const accountAddressSchema = z.string().regex(/^G[A-Z2-7]{55}$/);
 export const contractIdSchema = z.string().regex(/^C[A-Z2-7]{55}$/);
@@ -147,15 +146,15 @@ export const protectedOrderSchema = z
     linkId: z.string().nullable(),
     seller: accountAddressSchema,
     buyer: accountAddressSchema,
-    asset: z.object({ code: assetCodeSchema, issuer: z.string().nullable() }).strict(),
+    asset: z.object({ code: z.string().min(1), issuer: z.string().nullable() }).strict(),
     amount: decimalAmountSchema,
     remaining: decimalAmountSchema,
     refundedTotal: decimalAmountSchema,
     releasedAmount: decimalAmountSchema,
     reclaimedAmount: decimalAmountSchema,
     state: z.enum(PROTECTED_ORDER_STATES),
-    paidAt: ledgerSecondSchema,
-    acceptDeadline: ledgerSecondSchema,
+    paidAt: ledgerTimestampSchema,
+    acceptDeadline: ledgerTimestampSchema,
     releaseSecs: ledgerSecondSchema,
     acceptedAt: ledgerSecondSchema,
     releaseAt: ledgerSecondSchema,
@@ -165,7 +164,7 @@ export const protectedOrderSchema = z
     updatedAt: z.number().int(),
   })
   .strict();
-export type ProtectedOrder = z.infer<typeof protectedOrderSchema>;
+export type ProtectedOrderWire = z.infer<typeof protectedOrderSchema>;
 
 const sellerRecordSourceSchema = z
   .object({

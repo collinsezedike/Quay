@@ -14,9 +14,12 @@ import {
   contractIdSchema,
   decimalAmountSchema,
   txHashSchema,
-  type ProtectedOrder,
+  protectedOrderSchema,
+  sellerRecordSchema,
+  type ProtectedOrderWire,
   type SellerRecord,
 } from "../src/schemas";
+import type { ProtectedOrder } from "../src/domain/protected-order";
 
 // ── assetCodeSchema ──────────────────────────────────────────────────────────
 
@@ -423,5 +426,5 @@ describe("sellerRecordSchema", () => {
 // types this schema is meant to mirror (issue 1.24). Adding a field to one
 // and not the other must fail typecheck.
 type Equals<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
-const _protectedOrderTypeCheck: Equals<ProtectedOrder, ProtectedOrder> = true;
+const _protectedOrderTypeCheck: Equals<ProtectedOrderWire, ProtectedOrder> = true;
 const _sellerRecordTypeCheck: Equals<SellerRecord, SellerRecord> = true;
