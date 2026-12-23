@@ -1,8 +1,12 @@
+import type { LinkProtection } from "../domain/link-protection";
 import type { AssetRef, PaymentLink } from "../domain/payment-link";
 import type { ProtectedOrder } from "../schemas";
 import type { Refund, RefundStatus } from "../domain/refund";
 import type { NormalizedPayment } from "../matching/match-payment";
 import type { Logger } from "./logger";
+import type { ProtectedOrder } from "../domain/protected-order";
+import type { ProtectEvent } from "../domain/protect-event";
+import type { ProtectionBounds as ProtectionBoundsConfig } from "../domain/link-protection";
 
 export type { Logger } from "./logger";
 export { NOOP_LOGGER } from "./logger";
@@ -807,6 +811,8 @@ export interface CreateLinkInput {
   expiresAt: number | null;
   /** When true this row was created by the demo seed script. */
   isDemo?: boolean;
+  /** Pay through quay-protect (1.18). Absent or `null` is a plain link. */
+  protection?: LinkProtection | null;
 }
 
 /** One incoming payment recorded against a link — the authoritative ledger
@@ -1191,6 +1197,24 @@ export interface WatcherStateRepository {
   markProcessed(txHash: string, operationId: string, linkId: string | null): Promise<void>;
 }
 
+/** Last position the contract-event watcher has fully processed. Keyed by
+ *  contract; the RPC event cursor is an opaque string distinct from Horizon's
+ *  paging tokens, so it gets its own table (issue 4.73). */
+export interface ContractEventCursor {
+  cursor: string;
+  lastLedger: number;
+  lastLedgerClosedAt: number;
+}
+
+export interface ContractEventCursorRepository {
+  get(contractId: string): Promise<ContractEventCursor | null>;
+  set(contractId: string, position: ContractEventCursor): Promise<void>;
+  /** Compare-and-set: advances only when the stored cursor still equals
+   *  `from.cursor`. Returns false when someone else moved it first, so the
+   *  loser reloads instead of silently overwriting. */
+  advance(contractId: string, from: ContractEventCursor, to: ContractEventCursor): Promise<boolean>;
+}
+
 /** Session-JWT revocation, keyed by the token's own `jti` — logout and
  *  compromise both work by revoking a specific token id, not by invalidating
  *  every session for a seller. */
@@ -1223,4 +1247,86 @@ export interface UsedChallengeStore {
    * race between two concurrent callers claiming the same hash.
    */
   claim(hash: string, expiresAt: number): Promise<boolean>;
+}
+
+// ---------------------------------------------------------------------------
+// Protected payment port
+// ---------------------------------------------------------------------------
+
+export type ProtectFn =
+  | "pay"
+  | "accept"
+  | "refund"
+  | "reclaim"
+  | "confirm"
+  | "release";
+
+/** An unsigned Soroban call. `hash` is the unsigned transaction hash and does
+ *  not change when a wallet adds a signature. No method in this port signs or
+ *  submits a transaction on anyone's behalf. */
+export interface PreparedContractCall {
+  fn: ProtectFn;
+  orderId: string;
+  xdr: string;
+  /** Hash of the unsigned transaction. */
+  hash: string;
+  maxTime: number;
+  feeStroops: number;
+}
+
+export interface ProtectionConfig {
+  contractId: string;
+  token: AssetRef;
+  bounds: ProtectionBoundsConfig;
+}
+
+export interface ProtectEventPage {
+  events: ProtectEvent[];
+  cursor: string;
+  latestLedger: number;
+  oldestLedger: number;
+}
+
+export type ProtectedPaymentErrorCode =
+  | "simulation_failed"
+  | "contract_error"
+  | "rpc_unavailable"
+  | "cursor_out_of_range";
+
+export class ProtectedPaymentError extends Error {
+  constructor(
+    readonly code: ProtectedPaymentErrorCode,
+    readonly contractErrorCode?: number,
+  ) {
+    super(contractErrorCode === undefined
+      ? `Protected payment error: ${code}`
+      : `Protected payment contract error ${contractErrorCode}: ${code}`);
+    this.name = "ProtectedPaymentError";
+  }
+}
+
+export interface ProtectedPaymentPort {
+  /** Read the contract configuration. */
+  config(): ProtectionConfig;
+  /** Prepare an unsigned call only; this port never signs or submits it. */
+  preparePay(input: {
+    buyer: string;
+    seller: string;
+    orderId: string;
+    amount: string;
+    acceptSecs: number;
+    releaseSecs: number;
+    maxTime: number;
+  }): Promise<PreparedContractCall>;
+  prepareAccept(input: { seller: string; orderId: string; maxTime: number }): Promise<PreparedContractCall>;
+  prepareRefund(input: { seller: string; orderId: string; amount: string; maxTime: number }): Promise<PreparedContractCall>;
+  prepareReclaim(input: { source: string; orderId: string; maxTime: number }): Promise<PreparedContractCall>;
+  prepareConfirm(input: { buyer: string; orderId: string; maxTime: number }): Promise<PreparedContractCall>;
+  prepareRelease(input: { source: string; orderId: string; maxTime: number }): Promise<PreparedContractCall>;
+  getOrder(orderId: string): Promise<ProtectedOrder | null>;
+  ledgerNow(): Promise<{ sequence: number; closeTime: number }>;
+  fetchEvents(
+    from: { cursor: string } | { startLedger: number },
+    limit: number,
+  ): Promise<ProtectEventPage>;
 }
