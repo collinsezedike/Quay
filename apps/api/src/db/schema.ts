@@ -154,13 +154,22 @@ export const protectedOrders = sqliteTable("protected_orders", {
   duplicate: integer("duplicate", { mode: "boolean" }).notNull().default(false),
   seller: text("seller").notNull(),
   buyer: text("buyer").notNull(),
+  assetCode: text("asset_code").notNull(),
+  assetIssuer: text("asset_issuer"),
   amount: text("amount").notNull(),
   remaining: text("remaining").notNull(),
+  refundedTotal: text("refunded_total").notNull(),
+  releasedAmount: text("released_amount").notNull(),
+  reclaimedAmount: text("reclaimed_amount").notNull(),
   state: text("state").notNull(),
-  /** Ledger seconds; null until the order knows the deadline. */
-  acceptDeadline: integer("accept_deadline"),
+  /** Ledger seconds, the clock the contract reads. */
+  paidAt: integer("paid_at").notNull(),
+  acceptDeadline: integer("accept_deadline").notNull(),
+  releaseSecs: integer("release_secs"),
+  acceptedAt: integer("accepted_at"),
   releaseAt: integer("release_at"),
-  lastEventId: text("last_event_id"),
+  closedAt: integer("closed_at"),
+  lastEventId: text("last_event_id").notNull(),
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
 }, (table) => [
@@ -171,6 +180,7 @@ export const protectedOrders = sqliteTable("protected_orders", {
 
 /**
  * Append-only record of contract events (RPC getEvents), one row per event.
+ * RPC event ids are zero-padded, so comparing them as strings follows ledger order.
  * Never updated, only inserted; used by the worker (4.73) to mirror the
  * contract state.
  */
@@ -185,7 +195,7 @@ export const protectedOrderEvents = sqliteTable("protected_order_events", {
   remaining: text("remaining").notNull(),
   acceptDeadline: integer("accept_deadline"),
   releaseAt: integer("release_at"),
-  txHash: text("tx_hash"),
+  txHash: text("tx_hash").notNull(),
   ledger: integer("ledger").notNull(),
   ledgerClosedAt: integer("ledger_closed_at").notNull(),
   notifiedAt: integer("notified_at"),

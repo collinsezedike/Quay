@@ -32,6 +32,7 @@ import type {
   OffRampStateRepository,
   OffRampTelemetryRepository,
   RefundRepository,
+  ProtectedOrderRepository,
   RailPort,
   RateSourcePort,
   PrefillConsentRepository,
@@ -64,6 +65,7 @@ import {
   DrizzlePrefillConsentRepository,
   DrizzleSellerProfileRepository,
   DrizzleRefundRepository,
+  DrizzleProtectedOrderRepository,
   DrizzleInvoiceCounterRepository,
 } from "../repos/index";
 import { LinkService } from "./link-service";
@@ -130,6 +132,8 @@ export interface Container {
   telemetry: OffRampTelemetryRepository;
   /** Refunds against a link's payments (issue 4.58). */
   refunds: RefundRepository;
+  /** Quay's copy of protected orders (4.71). Optional so test containers may omit it. */
+  protectedOrders?: ProtectedOrderRepository;
   /** Invoices (issue 4.67). Optional so a hand-built container in a test can leave it out. */
   invoices?: InvoiceService;
   config: { network: string; horizonUrl: string; sellerWallet: string | null; kycStatusCacheMs?: number };
@@ -510,6 +514,7 @@ export async function createContainer(): Promise<Container> {
       : null,
     telemetry: telemetryRepo,
     refunds: refundsRepo,
+    protectedOrders: new DrizzleProtectedOrderRepository(db),
     invoices: invoiceService,
     config: { network: stellar.network, horizonUrl: stellar.horizonUrl, sellerWallet, kycStatusCacheMs: env.kycStatusCacheMs },
     horizonStatus: () => pollingWatcher.getStatus(),
