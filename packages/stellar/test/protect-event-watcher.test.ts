@@ -1,96 +1,81 @@
 import { describe, expect, it } from "vitest";
 import {
-  InMemoryProtectEventCursorStore,
-  ProtectEventWatcher,
-  type ProtectEventRpcClient,
-  type RawRpcEvent,
+  EventCursorExpiredError,
+  ledgerOfCursor,
+  ProtectEventPoller,
+  type ProtectCursor,
+  type ProtectReaderPage,
 } from "../src/protect-event-watcher";
 
-const CONTRACT_ID = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const cursorAt = (ledger: number) => `${BigInt(ledger) << 32n}-0`;
 
-function rawEvent(
-  id: string,
-  kind: string,
-  orderId: string,
-  extra: Partial<RawRpcEvent> = {},
-): RawRpcEvent {
-  return {
-    id,
-    contractId: CONTRACT_ID,
-    type: kind,
-    topic: [kind],
-    value: JSON.stringify({ orderId, seller: "GSELLER", buyer: "GBUYER", amount: "10", remaining: "0" }),
-    ledger: 1000,
-    ledgerClosedAt: "2026-01-01T00:00:00Z",
-    transactionId: id,
-    ...extra,
-  };
-}
-
-function fakeRpc(events: RawRpcEvent[], cursors: string[] = []): ProtectEventRpcClient & { calls: Array<Record<string, unknown>> } {
-  const calls: Array<Record<string, unknown>> = [];
-  return {
-    calls,
-    async getEvents(request: Record<string, unknown>) {
-      calls.push(request);
-      const cursor = request.cursor ? (request.cursor as string) : undefined;
-      const limit = request.limit as number;
-      const start = cursor ? events.findIndex((e) => e.id === cursor) + 1 : 0;
-      const slice = events.slice(start, start + limit);
-      const nextCursor = slice.length ? slice[slice.length - 1].id : undefined;
-      return {
-        events: slice,
-        latestLedger: 1000,
-        cursor: nextCursor,
-      };
+function setup(pages: Array<Partial<ProtectReaderPage<string>> | Error>, options: { pageLimit?: number } = {}) {
+  const reads: unknown[] = [];
+  let saved: ProtectCursor | null = null;
+  const store = {
+    get: async () => saved,
+    set: async (cursor: string, ledger: number) => {
+      saved = { cursor, ledger };
     },
   };
+  let index = 0;
+  const make = (cursorStore = store) =>
+    new ProtectEventPoller<string>({
+      startLedger: 100,
+      cursorStore,
+      pageLimit: options.pageLimit ?? 2,
+      maxPagesPerTick: 3,
+      readPage: async (from) => {
+        reads.push(from);
+        const next = pages[Math.min(index++, pages.length - 1)]!;
+        if (next instanceof Error) throw next;
+        return { events: [], cursor: cursorAt(101), latestLedger: 200, oldestLedger: 1, skipped: 0, ...next };
+      },
+    });
+  return { reads, store, make, saved: () => saved };
 }
 
-describe("ProtectEventWatcher", () => {
-  it("fetches events after the stored cursor and persists the new cursor", async () => {
-    const store = new InMemoryProtectEventCursorStore();
-    const rpc = fakeRpc([rawEvent("e1", "protected_order.paid", "o1"), rawEvent("e2", "protected_order.accepted", "o1")]);
-    const watcher = new ProtectEventWatcher({ rpc, contractIds: [CONTRACT_ID], cursorStore: store });
-
-    const events = await watcher.fetchEvents();
-
-    expect(events).toHaveLength(2);
-    expect(events[0]).toMatchObject({
-      eventId: "e1",
-      contractId: CONTRACT_ID,
-      orderId: "o1",
-      kind: "paid",
-    });
-    expect(events[1]).toMatchObject({ eventId: "e2", kind: "accepted" });
-    expect(watcher.getCursor()).resolves.toBe("e2");
-    await expect(watcher.getCursor()).resolves.toBe("e2");
-    expect(store.get).toBeDefined();
-    const stored = await store.get();
-    expect(stored).toBe("e2");
+describe("ProtectEventPoller (issue 664)", () => {
+  it("starts at startLedger, then resumes from the stored cursor", async () => {
+    const t = setup([{ cursor: cursorAt(101) }, { cursor: cursorAt(105) }]);
+    await t.make().pollOnce(async () => {});
+    await t.make().pollOnce(async () => {});
+    expect(t.reads).toEqual([{ startLedger: 100 }, { cursor: cursorAt(101) }]);
+    expect(t.saved()).toEqual({ cursor: cursorAt(105), ledger: 105 });
   });
 
-  it("resumes from the persisted cursor instead of replaying old events", async () => {
-    const store = new InMemoryProtectEventCursorStore();
-    const rpc = fakeRpc([rawEvent("e1", "protected_order.paid", "o1"), rawEvent("e2", "protected_order.accepted", "o1")]);
-    await store.set("e1");
-    const watcher = new ProtectEventWatcher({ rpc, contractIds: [CONTRACT_ID], cursorStore: store });
-
-    const events = await watcher.fetchEvents();
-
-    expect(events).toHaveLength(1);
-    expect(events[0].eventId).toBe("e2");
+  it("redelivers a page when the process dies before the cursor is saved", async () => {
+    const t = setup([{ events: ["a"] }]);
+    const seen: string[][] = [];
+    const dying = t.make({ get: t.store.get, set: async () => Promise.reject(new Error("died")) });
+    await expect(dying.pollOnce(async (e) => void seen.push(e))).rejects.toThrow("died");
+    await t.make().pollOnce(async (e) => void seen.push(e));
+    expect(seen).toEqual([["a"], ["a"]]);
+    expect(t.reads).toEqual([{ startLedger: 100 }, { startLedger: 100 }]);
   });
 
-  it("sends the cursor to the RPC so getEvents starts after it", async () => {
-    const store = new InMemoryProtectEventCursorStore();
-    const rpc = fakeRpc([]);
-    const watcher = new ProtectEventWatcher({ rpc, contractIds: [CONTRACT_ID], cursorStore: store });
-    await watcher.setCursor("e1");
+  it("leaves the cursor alone when handle or the reader throws", async () => {
+    const t = setup([{ events: ["a"] }, new Error("cannot decode")]);
+    await expect(t.make().pollOnce(async () => Promise.reject(new Error("db down")))).rejects.toThrow("db down");
+    await expect(t.make().pollOnce(async () => {})).rejects.toThrow("cannot decode");
+    expect(t.saved()).toBeNull();
+  });
 
-    await watcher.fetchEvents();
+  it("pages while pages are full, up to the limit per tick, counting skipped events", async () => {
+    const t = setup([{ events: ["a"], skipped: 1 }]);
+    const summary = await t.make().pollOnce(async () => {});
+    expect(summary).toEqual({ handled: 3, skipped: 3, cursor: cursorAt(101), caughtUp: false });
+  });
 
-    expect(rpc.calls).toHaveLength(1);
-    expect(rpc.calls[0]).toMatchObject({ contractIds: [CONTRACT_ID], cursor: "e1" });
+  it("reports the stored ledger when RPC refuses the cursor", async () => {
+    const t = setup([{}, new Error("startLedger must be within the ledger range: 5 - 9")]);
+    await t.make().pollOnce(async () => {});
+    const error = await t.make().pollOnce(async () => {}).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(EventCursorExpiredError);
+    expect((error as EventCursorExpiredError).ledger).toBe(101);
+  });
+
+  it("reads the ledger out of a real testnet cursor", () => {
+    expect(ledgerOfCursor("0027503192447123455-4294967295")).toBe(6403585);
   });
 });
